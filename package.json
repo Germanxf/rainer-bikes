@@ -1,0 +1,82 @@
+{
+  "name": "rainer-bikes",
+  "version": "1.0.0",
+  "description": "Sistema Integral de Gestión de Taller y Tienda de Bicicletas - Rainer Bike's",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "build:web": "tsc && vite build --mode web",
+    "preview": "vite preview",
+    "test": "npx vitest run",
+    "dist": "npm run build && npm run build:web && npx electron-builder --win",
+    "install:shortcuts": "powershell -ExecutionPolicy Bypass -File ./scripts/setup-windows-app.ps1"
+  },
+  "keywords": [
+    "bike-shop",
+    "pos",
+    "workshop",
+    "inventory",
+    "electron",
+    "react"
+  ],
+  "author": "Rainer Bike's",
+  "license": "ISC",
+  "type": "module",
+  "build": {
+    "appId": "com.rainerbikes.app",
+    "productName": "Rainer Bike's",
+    "npmRebuild": false,
+    "directories": {
+      "output": "C:/Users/LENOVO/Downloads/RainerBikes-Release"
+    },
+    "asarUnpack": [
+      "**/node_modules/better-sqlite3/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "public/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Rainer Bike's"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "electron/db/migrations/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/db/migrations",
+        "to": "migrations"
+      }
+    ]
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3",
+    "clsx": "^2.1.1",
+    "exceljs": "^4.4.0",
+    "lucide-react": "^1.48.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "zustand": "^5.0.15"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "electron": "^44.4.5",
+    "electron-builder": "^25.1.8",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0",
+    "vite-plugin-electron": "^1.1.2",
+    "vite-plugin-electron-renderer": "^1.0.0",
+    "vitest": "^3.0.8"
+  }
+}

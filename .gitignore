@@ -1,0 +1,18 @@
+# Dependencias
+node_modules/
+
+# Builds de distribución (se regeneran con npm run build / build:web)
+dist/
+dist-electron/
+dist-demo/
+dist-release/
+
+# Datos locales / respaldos / temporales
+backups/
+data/
+.opencode/
+preview-views.html
+
+# Archivos binarios no código
+*.pdf
+*.bat
