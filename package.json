@@ -23,6 +23,9 @@
   "author": "Rainer Bike's",
   "license": "ISC",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "build": {
     "appId": "com.rainerbikes.app",
     "productName": "Rainer Bike's",

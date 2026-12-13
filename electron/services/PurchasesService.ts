@@ -1,4 +1,5 @@
 import { getDb } from '../db/connection';
+import { roundMoney } from '../utils/money';
 
 export interface PurchaseItemInput {
   product_id: number;
@@ -33,7 +34,42 @@ export class PurchasesService {
   static registerPurchase(input: PurchaseInput) {
     const db = getDb();
     const purchaseTx = db.transaction(() => {
-      const total = input.items.reduce((acc, it) => acc + (Number(it.unit_cost) * Number(it.quantity)), 0);
+      if (!Array.isArray(input.items) || input.items.length === 0) {
+        throw new Error('La entrada de mercadería debe incluir al menos un producto.');
+      }
+
+      // 1. Validar y normalizar ítems ANTES de escribir (error claro + rollback)
+      const preparedItems = input.items.map((item) => {
+        const productId = Number(item.product_id);
+        const quantity = Number(item.quantity);
+        const unitCost = Number(item.unit_cost);
+
+        if (!Number.isInteger(productId) || productId <= 0) {
+          throw new Error(`Producto inválido en la entrada de mercadería (ID: ${item.product_id}).`);
+        }
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+          throw new Error(`La cantidad del producto ID ${productId} debe ser mayor a 0.`);
+        }
+        if (!Number.isFinite(unitCost) || unitCost < 0) {
+          throw new Error(`El costo unitario del producto ID ${productId} no puede ser negativo.`);
+        }
+
+        const prod: any = db.prepare('SELECT current_stock, cost_price FROM products WHERE id = ?').get(productId);
+        if (!prod) {
+          throw new Error(`El producto con ID ${productId} no existe en el catálogo.`);
+        }
+
+        return {
+          productId,
+          quantity,
+          unitCost: roundMoney(unitCost),
+          subtotal: roundMoney(quantity * unitCost),
+          prevStock: Number(prod.current_stock) || 0,
+          prevCost: Number(prod.cost_price) || 0,
+        };
+      });
+
+      const total = roundMoney(preparedItems.reduce((acc, item) => roundMoney(acc + item.subtotal), 0));
 
       const insertPurchase = db.prepare(`
         INSERT INTO purchases (supplier_id, invoice_number, total, notes)
@@ -49,7 +85,7 @@ export class PurchasesService {
 
       const updateProductStmt = db.prepare(`
         UPDATE products SET
-          current_stock = current_stock + ?,
+          current_stock = ?,
           cost_price = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
@@ -61,37 +97,32 @@ export class PurchasesService {
         ) VALUES (?, 'PURCHASE', ?, ?, ?, ?, ?)
       `);
 
-      for (const item of input.items) {
-        const itemSubtotal = Number(item.unit_cost) * Number(item.quantity);
-        insertItemStmt.run(purchaseId, item.product_id, item.quantity, item.unit_cost, itemSubtotal);
+      for (const item of preparedItems) {
+        insertItemStmt.run(purchaseId, item.productId, item.quantity, item.unitCost, item.subtotal);
 
-        // Obtener stock y costo actual para Costo Promedio Ponderado
-        const currentProd: any = db.prepare('SELECT current_stock, cost_price, sale_price FROM products WHERE id = ?').get(item.product_id);
-        const prevStock = Number(currentProd.current_stock);
-        const prevCost = Number(currentProd.cost_price);
-        const addedQty = Number(item.quantity);
-        const newCost = Number(item.unit_cost);
+        const newStock = roundMoney(item.prevStock + item.quantity);
 
-        const newStock = prevStock + addedQty;
         // Fórmula de Costo Promedio Ponderado: ((StockActual * CostoActual) + (StockNuevo * CostoNuevo)) / StockTotal
-        let weightedCost = newCost;
-        if (newStock > 0 && prevStock > 0) {
-          weightedCost = ((prevStock * prevCost) + (addedQty * newCost)) / newStock;
+        let weightedCost = item.unitCost;
+        if (newStock > 0 && item.prevStock > 0) {
+          weightedCost = roundMoney(
+            ((item.prevStock * item.prevCost) + (item.quantity * item.unitCost)) / newStock
+          );
         }
 
-        updateProductStmt.run(addedQty, Number(weightedCost.toFixed(2)), item.product_id);
+        updateProductStmt.run(newStock, weightedCost, item.productId);
 
         insertKardexStmt.run(
-          item.product_id,
-          addedQty,
-          prevStock,
+          item.productId,
+          item.quantity,
+          item.prevStock,
           newStock,
           purchaseId,
           `Compra Factura/Guía ${input.invoice_number || `ID-${purchaseId}`}`
         );
       }
 
-      return { purchaseId, total, itemsCount: input.items.length };
+      return { purchaseId, total, itemsCount: preparedItems.length };
     });
 
     return purchaseTx();

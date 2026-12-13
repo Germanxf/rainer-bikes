@@ -6,6 +6,8 @@ export class DebtService {
     const db = getDb();
     let query = `
       SELECT cd.*,
+             cd.total_amount as initial_amount,
+             cd.balance as remaining_balance,
              datetime(cd.created_at, 'localtime') as created_at_local,
              datetime(cd.updated_at, 'localtime') as updated_at_local,
              c.full_name as customer_name,
@@ -24,15 +26,17 @@ export class DebtService {
       params.push(customerId);
     }
 
-    if (status && status !== 'ALL') {
+    // Compatibilidad: el estado canónico en BD es 'PARTIAL'
+    const normalizedStatus = status === 'PARTIALLY_PAID' ? 'PARTIAL' : status;
+    if (normalizedStatus && normalizedStatus !== 'ALL') {
       query += ` AND cd.status = ?`;
-      params.push(status);
+      params.push(normalizedStatus);
     } else {
       // Por defecto no mostrar las canceladas
       query += ` AND cd.status != 'CANCELLED'`;
     }
 
-    query += ` ORDER BY cd.remaining_balance DESC, cd.created_at DESC`;
+    query += ` ORDER BY cd.balance DESC, cd.created_at DESC`;
     const debts = db.prepare(query).all(...params);
 
     // Para cada deuda, obtener su historial de abonos
@@ -60,9 +64,18 @@ export class DebtService {
       const payAmount = roundMoney(amount);
       if (payAmount <= 0) throw new Error('El monto del abono debe ser mayor a 0.');
 
-      const currentRemaining = roundMoney(debt.remaining_balance);
+      const currentRemaining = roundMoney(debt.balance);
+      if (payAmount > currentRemaining + 0.009) {
+        throw new Error(
+          `El abono ($${payAmount.toFixed(2)}) no puede superar el saldo pendiente ($${currentRemaining.toFixed(2)}).`
+        );
+      }
+
       const newRemaining = roundMoney(Math.max(0, currentRemaining - payAmount));
-      const newStatus = newRemaining === 0 ? 'PAID' : 'PARTIALLY_PAID';
+      const newStatus = newRemaining <= 0 ? 'PAID' : 'PARTIAL';
+
+      const allowedMethods = ['CASH', 'TRANSFER', 'CARD'];
+      const method = allowedMethods.includes(paymentMethod) ? paymentMethod : 'CASH';
 
       // Buscar turno de caja abierto
       let currentShift: any = db.prepare("SELECT id FROM cash_shifts WHERE status = 'OPEN' ORDER BY opened_at DESC LIMIT 1").get();
@@ -74,16 +87,20 @@ export class DebtService {
         currentShift = { id: newShiftResult.lastInsertRowid };
       }
 
+      // Trazabilidad: solo se persiste el usuario si existe (FK)
+      const existingUser: any = db.prepare('SELECT id FROM users WHERE id = ?').get(userId);
+      const paymentUserId = existingUser ? userId : null;
+
       // Registrar abono
       db.prepare(`
-        INSERT INTO debt_payments (debt_id, cash_shift_id, amount, payment_method, reference_number, notes)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(debtId, currentShift.id, payAmount, paymentMethod, referenceNumber || null, notes || 'Abono a deuda');
+        INSERT INTO debt_payments (debt_id, cash_shift_id, amount, payment_method, reference_number, user_id, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(debtId, currentShift.id, payAmount, method, referenceNumber || null, paymentUserId, notes || 'Abono a deuda');
 
       // Actualizar saldo de la deuda
       db.prepare(`
         UPDATE customer_debts SET
-          remaining_balance = ?,
+          balance = ?,
           status = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = ?

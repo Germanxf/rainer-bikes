@@ -7,6 +7,9 @@ import { PosService } from '../electron/services/PosService';
 import { WorkOrderService } from '../electron/services/WorkOrderService';
 import { CashShiftService } from '../electron/services/CashShiftService';
 import { LockService } from '../electron/services/LockService';
+import { DebtService } from '../electron/services/DebtService';
+import { PurchasesService } from '../electron/services/PurchasesService';
+import { PersonalFinanceService } from '../electron/services/PersonalFinanceService';
 
 describe("SUITE DE INTEGRACION COMPLETA - RAINER BIKE'S", () => {
   let testDb: Database.Database;
@@ -310,6 +313,306 @@ describe("SUITE DE INTEGRACION COMPLETA - RAINER BIKE'S", () => {
       // El nuevo PIN debe funcionar
       const verifyNew = LockService.verifyPin('9876');
       expect(verifyNew.success).toBe(true);
+    });
+  });
+
+  describe('6. Cuentas por Cobrar: abonos parciales, saldo y transición de estado', () => {
+    it('debe registrar abono parcial (PENDING -> PARTIAL -> PAID) validando el saldo y el historial', () => {
+      const cust: any = testDb.prepare('SELECT id, full_name FROM customers LIMIT 1').get();
+      const prod: any = testDb.prepare('SELECT id FROM products WHERE is_service = 0 AND current_stock >= 1 LIMIT 1').get();
+
+      const sale = PosService.processSale({
+        customer_id: cust.id,
+        customer_name: cust.full_name,
+        items: [{ product_id: prod.id, quantity: 1, price_override: 100 }],
+        payments: [{ payment_method: 'CREDIT', amount: 100 }]
+      });
+
+      const debt: any = testDb.prepare('SELECT * FROM customer_debts WHERE sale_id = ?').get(sale.saleId);
+      expect(debt.status).toBe('PENDING');
+      expect(debt.balance).toBe(100);
+
+      // Abono parcial: 30 de 100
+      const partial = DebtService.payDebt(debt.id, 30, 'CASH', '', 1, 'Abono parcial');
+      expect(partial.paidAmount).toBe(30);
+      expect(partial.remainingBalance).toBe(70);
+      expect(partial.status).toBe('PARTIAL');
+
+      const afterPartial: any = testDb.prepare('SELECT status, balance FROM customer_debts WHERE id = ?').get(debt.id);
+      expect(afterPartial.status).toBe('PARTIAL');
+      expect(afterPartial.balance).toBe(70);
+
+      const history: any[] = testDb.prepare('SELECT * FROM debt_payments WHERE debt_id = ?').all(debt.id);
+      expect(history.length).toBe(1);
+      expect(history[0].amount).toBe(30);
+      expect(history[0].user_id).toBe(1);
+
+      // El listado expone remaining_balance/inicial y normaliza el filtro legado
+      const listed: any[] = DebtService.getDebts(undefined, 'PARTIALLY_PAID');
+      const listedDebt = listed.find((d) => d.id === debt.id);
+      expect(listedDebt).toBeDefined();
+      expect(listedDebt.remaining_balance).toBe(70);
+      expect(listedDebt.initial_amount).toBe(100);
+
+      // Sobreabono rechazado
+      expect(() => DebtService.payDebt(debt.id, 1000, 'CASH')).toThrow(/no puede superar el saldo pendiente/);
+
+      // Abono final: salda la deuda
+      const settled = DebtService.payDebt(debt.id, 70, 'CASH');
+      expect(settled.remainingBalance).toBe(0);
+      expect(settled.status).toBe('PAID');
+
+      const afterSettled: any = testDb.prepare('SELECT status, balance FROM customer_debts WHERE id = ?').get(debt.id);
+      expect(afterSettled.status).toBe('PAID');
+      expect(afterSettled.balance).toBe(0);
+
+      // No se permite abonar una deuda ya saldada
+      expect(() => DebtService.payDebt(debt.id, 1, 'CASH')).toThrow(/totalmente saldada/);
+    });
+
+    it('debe rechazar crédito superior al saldo a financiar y registrar solo el saldo real', () => {
+      const cust: any = testDb.prepare('SELECT id FROM customers LIMIT 1').get();
+      const prod: any = testDb.prepare('SELECT id, current_stock FROM products WHERE is_service = 0 AND current_stock >= 2 LIMIT 1').get();
+
+      // Caso válido: total 100, efectivo 40 + crédito 60 -> deuda 60
+      const sale = PosService.processSale({
+        customer_id: cust.id,
+        items: [{ product_id: prod.id, quantity: 1, price_override: 100 }],
+        payments: [
+          { payment_method: 'CASH', amount: 40 },
+          { payment_method: 'CREDIT', amount: 60 }
+        ]
+      });
+      const debt: any = testDb.prepare('SELECT * FROM customer_debts WHERE sale_id = ?').get(sale.saleId);
+      expect(debt.total_amount).toBe(60);
+      expect(debt.balance).toBe(60);
+
+      // Caso inválido: crédito excede lo que realmente se financia (60 + 60 > 100)
+      expect(() => PosService.processSale({
+        customer_id: cust.id,
+        items: [{ product_id: prod.id, quantity: 1, price_override: 100 }],
+        payments: [
+          { payment_method: 'CASH', amount: 60 },
+          { payment_method: 'CREDIT', amount: 60 }
+        ]
+      })).toThrow(/excede el saldo a financiar/);
+    });
+  });
+
+  describe('7. Compras: redondeo monetario y validación de producto', () => {
+    it('debe redondear totales a 2 decimales y actualizar stock y costo ponderado', () => {
+      const prod: any = testDb.prepare('SELECT id, current_stock, cost_price FROM products WHERE is_service = 0 AND current_stock > 0 LIMIT 1').get();
+      const prevStock = Number(prod.current_stock);
+      const prevCost = Number(prod.cost_price);
+
+      const result = PurchasesService.registerPurchase({
+        invoice_number: 'TEST-REDONDEO',
+        items: [{ product_id: prod.id, quantity: 3, unit_cost: 0.1, subtotal: 0.30000000000000004 }]
+      });
+
+      // 0.1 * 3 = 0.30000000000000004 -> debe persistirse como 0.30
+      expect(result.total).toBe(0.3);
+      const purchase: any = testDb.prepare('SELECT total FROM purchases WHERE id = ?').get(result.purchaseId);
+      expect(purchase.total).toBe(0.3);
+      const item: any = testDb.prepare('SELECT subtotal FROM purchase_items WHERE purchase_id = ?').get(result.purchaseId);
+      expect(item.subtotal).toBe(0.3);
+
+      const after: any = testDb.prepare('SELECT current_stock, cost_price FROM products WHERE id = ?').get(prod.id);
+      expect(after.current_stock).toBe(prevStock + 3);
+      const weighted = Math.round((((prevStock * prevCost) + (3 * 0.1)) / (prevStock + 3) + Number.EPSILON) * 100) / 100;
+      expect(after.cost_price).toBe(weighted);
+    });
+
+    it('debe rechazar productos inexistentes o cantidades inválidas sin dejar escrituras parciales', () => {
+      const purchasesBefore: any = testDb.prepare('SELECT COUNT(*) as count FROM purchases').get();
+
+      expect(() => PurchasesService.registerPurchase({
+        invoice_number: 'TEST-INVALIDO',
+        items: [{ product_id: 999999, quantity: 1, unit_cost: 1, subtotal: 1 }]
+      })).toThrow(/no existe/);
+
+      const realProd: any = testDb.prepare('SELECT id FROM products WHERE is_service = 0 LIMIT 1').get();
+      expect(() => PurchasesService.registerPurchase({
+        invoice_number: 'TEST-CANTIDAD',
+        items: [{ product_id: realProd.id, quantity: 0, unit_cost: 1, subtotal: 0 }]
+      })).toThrow(/mayor a 0/);
+
+      const purchasesAfter: any = testDb.prepare('SELECT COUNT(*) as count FROM purchases').get();
+      const itemsAfter: any = testDb.prepare('SELECT COUNT(*) as count FROM purchase_items').get();
+      expect(purchasesAfter.count).toBe(purchasesBefore.count);
+      expect(itemsAfter.count).toBe(0);
+    });
+  });
+
+  describe('8. Taller y cobros: anticipo y crédito', () => {
+    it('debe exigir cliente al cobrar una orden a crédito y registrar la deuda por el saldo real', () => {
+      const cust: any = testDb.prepare('SELECT id, full_name FROM customers LIMIT 1').get();
+      const bike: any = testDb.prepare('SELECT id FROM customer_bikes WHERE customer_id = ? LIMIT 1').get(cust.id);
+
+      const order = WorkOrderService.createOrder({
+        customer_id: cust.id,
+        bike_id: bike.id,
+        diagnosis: 'Cambio de cadena',
+        labor_cost: 100,
+        advance_payment: 20,
+        items: []
+      });
+
+      const items = [{
+        product_id: 999900 + order.id,
+        description: 'Mano de obra',
+        quantity: 1,
+        unit_price: 100,
+        price_override: 100,
+        is_service: 1
+      }];
+
+      // Sin cliente en el payload -> rechazo
+      expect(() => PosService.processSale({
+        work_order_id: order.id,
+        items,
+        payments: [{ payment_method: 'CREDIT', amount: 80 }]
+      })).toThrow(/obligatorio seleccionar un cliente/);
+
+      // Con cliente -> deuda por 100 - 20 de anticipo
+      const sale = PosService.processSale({
+        customer_id: cust.id,
+        work_order_id: order.id,
+        items,
+        payments: [{ payment_method: 'CREDIT', amount: 80 }]
+      });
+
+      expect(sale.total).toBe(80);
+      const debt: any = testDb.prepare('SELECT * FROM customer_debts WHERE sale_id = ?').get(sale.saleId);
+      expect(debt).toBeDefined();
+      expect(debt.customer_id).toBe(cust.id);
+      expect(debt.total_amount).toBe(80);
+      expect(debt.balance).toBe(80);
+      expect(WorkOrderService.getOrderById(order.id).status).toBe('DELIVERED');
+    });
+
+    it('no debe producir totales negativos cuando el anticipo supera el costo de la orden', () => {
+      const cust: any = testDb.prepare('SELECT id FROM customers LIMIT 1').get();
+      const bike: any = testDb.prepare('SELECT id FROM customer_bikes WHERE customer_id = ? LIMIT 1').get(cust.id);
+
+      const order = WorkOrderService.createOrder({
+        customer_id: cust.id,
+        bike_id: bike.id,
+        diagnosis: 'Ajuste de frenos',
+        labor_cost: 10,
+        advance_payment: 25,
+        items: []
+      });
+
+      const sale = PosService.processSale({
+        work_order_id: order.id,
+        items: [{ product_id: 999901 + order.id, quantity: 1, unit_price: 10, price_override: 10, is_service: 1 }],
+        payments: []
+      });
+
+      expect(sale.advancePayment).toBe(25);
+      expect(sale.total).toBe(0);
+    });
+  });
+
+  describe('9. Caja: cierre y arqueo con diferencia', () => {
+    it('debe guardar efectivo esperado, contado y diferencia al cerrar el turno', () => {
+      const shift = CashShiftService.openShift(50, 1, 'Turno de cierre');
+      const prod: any = testDb.prepare('SELECT id FROM products WHERE sale_price > 0 AND current_stock > 0 LIMIT 1').get();
+
+      PosService.processSale({
+        items: [{ product_id: prod.id, quantity: 1, price_override: 15 }],
+        payments: [{ payment_method: 'CASH', amount: 15 }]
+      });
+
+      const closed: any = CashShiftService.closeShift(shift.id, 60, 'Faltante de prueba');
+      expect(closed.status).toBe('CLOSED');
+      expect(closed.expected_cash).toBe(65);
+      expect(closed.actual_cash).toBe(60);
+      expect(closed.cash_difference).toBe(-5);
+      expect(CashShiftService.getCurrentShift()).toBeNull();
+    });
+  });
+
+  describe('10. Presupuestos: período YYYY-MM y ejecución real', () => {
+    it('debe filtrar por mes y calcular el gastado solo con movimientos ACTIVE del período', () => {
+      const expenseCat: any = testDb.prepare("SELECT id FROM personal_finance_categories WHERE entry_type = 'EXPENSE' ORDER BY id LIMIT 1").get();
+      const incomeCat: any = testDb.prepare("SELECT id FROM personal_finance_categories WHERE entry_type = 'INCOME' ORDER BY id LIMIT 1").get();
+
+      const marchEntry = PersonalFinanceService.createEntry({
+        entry_type: 'EXPENSE',
+        category_id: expenseCat.id,
+        amount: 40,
+        description: 'Mercado de marzo',
+        entry_date: '2026-03-05'
+      }) as any;
+
+      PersonalFinanceService.createEntry({
+        entry_type: 'EXPENSE',
+        category_id: expenseCat.id,
+        amount: 999,
+        description: 'Gasto de abril',
+        entry_date: '2026-04-02'
+      });
+
+      const voided = PersonalFinanceService.createEntry({
+        entry_type: 'EXPENSE',
+        category_id: expenseCat.id,
+        amount: 15,
+        description: 'Registro duplicado',
+        entry_date: '2026-03-10'
+      }) as any;
+      PersonalFinanceService.voidEntry(voided.id, 'Registro duplicado');
+
+      PersonalFinanceService.saveBudget('2026-03', expenseCat.id, 100);
+
+      const overview: any = PersonalFinanceService.getOverview('2026-03');
+      expect(overview.month).toBe('2026-03');
+      expect(overview.summary.expenses).toBe(40);
+
+      const budget = overview.budgets.find((b: any) => b.category_id === expenseCat.id);
+      expect(budget).toBeDefined();
+      expect(budget.spent).toBe(40); // excluye el anulado (15) y el de abril (999)
+      expect(budget.limit_amount).toBe(100);
+      expect(overview.budgets.every((b: any) => b.month_key === '2026-03')).toBe(true);
+
+      // Upsert del límite para el mismo mes/categoría
+      PersonalFinanceService.saveBudget('2026-03', expenseCat.id, 150);
+      const updated: any = PersonalFinanceService.getOverview('2026-03');
+      expect(updated.budgets.find((b: any) => b.category_id === expenseCat.id).limit_amount).toBe(150);
+
+      // Validaciones de categoría y período
+      expect(() => PersonalFinanceService.saveBudget('2026-03', incomeCat.id, 50)).toThrow(/categoría de gasto/);
+      expect(() => PersonalFinanceService.getOverview('2026-13')).toThrow(/mes válido/);
+      expect(marchEntry.amount).toBe(40);
+    });
+  });
+
+  describe('11. Bloqueo por PIN: estado de sesión y timeout', () => {
+    it('debe reflejar el bloqueo manual y liberarlo al verificar el PIN', () => {
+      LockService.setupInitialPin('4321');
+
+      const locked = LockService.lock();
+      expect(locked.isLocked).toBe(true);
+      expect(LockService.getStatus().isLocked).toBe(true);
+      expect(LockService.isCurrentlyLocked()).toBe(true);
+
+      const unlocked = LockService.verifyPin('4321');
+      expect(unlocked.success).toBe(true);
+      expect(LockService.getStatus().isLocked).toBe(false);
+      expect(LockService.isCurrentlyLocked()).toBe(false);
+    });
+
+    it('debe sumar intento fallido al cambiar PIN y propagar lock_timeout_minutes', () => {
+      LockService.setupInitialPin('1111');
+      testDb.prepare("UPDATE business_settings SET value = '3' WHERE key = 'lock_timeout_minutes'").run();
+      expect(LockService.getStatus().timeoutMinutes).toBe(3);
+
+      expect(() => LockService.changePin('0000', '2222')).toThrow(/PIN incorrecto/);
+      expect(LockService.getStatus().failedAttempts).toBe(1);
+
+      // El PIN original sigue vigente
+      expect(LockService.verifyPin('1111').success).toBe(true);
     });
   });
 });

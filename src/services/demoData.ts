@@ -1,7 +1,8 @@
 import { CANONICAL_CATEGORIES } from '../utils/categories';
+import { getProductImage } from '../utils/productImages';
 
 // Datos iniciales de demostración ÚNICAMENTE para pruebas en modo navegador / web sin Electron
-export const DEMO_PRODUCTS = [
+const DEMO_PRODUCTS_RAW = [
   // 1. Repuestos y Accesorios
   { id: 1, category_id: 1, category_name: 'Repuestos y Accesorios', subcategory: 'Llantas, aros y tubos', sku: 'REP-TUB-001', name: 'Tubo / Cámara Rin 26 x 1.95 Válvula Americana', brand: 'Kenda', model: 'Rin 26', cost_price: 1.80, sale_price: 3.50, current_stock: 25, min_stock: 5, unit_type: 'unit', image_path: '', is_service: 0, is_active: 1 },
   { id: 2, category_id: 1, category_name: 'Repuestos y Accesorios', subcategory: 'Llantas, aros y tubos', sku: 'REP-TUB-002', name: 'Tubo / Cámara Rin 29 x 2.10 Válvula Francesa (Presta)', brand: 'Kenda', model: 'Rin 29', cost_price: 2.50, sale_price: 5.00, current_stock: 30, min_stock: 6, unit_type: 'unit', image_path: '', is_service: 0, is_active: 1 },
@@ -80,6 +81,12 @@ export const DEMO_PRODUCTS = [
   { id: 59, category_id: 4, category_name: 'Bicicletas', subcategory: 'Bicicletas MP (Materia Prima / Taller)', sku: 'BIC-MP-059', name: 'Cuadro + Horquilla MTB Venzo Primal Talla M (MP - Taller)', brand: 'Venzo', model: 'Primal Talla M', cost_price: 90.00, sale_price: 150.00, current_stock: 2, min_stock: 1, unit_type: 'unit', image_path: '', is_service: 0, is_active: 1 },
   { id: 60, category_id: 4, category_name: 'Bicicletas', subcategory: 'Bicicletas MP (Materia Prima / Taller)', sku: 'BIC-MP-060', name: 'Bicicleta Fixie Urbana para Restauración (MP - Proyecto)', brand: 'Vintage', model: 'Track 700c', cost_price: 45.00, sale_price: 85.00, current_stock: 1, min_stock: 1, unit_type: 'unit', image_path: '', is_service: 0, is_active: 1 },
 ];
+
+// Se completan las imágenes de demo con las mismas reglas que el POS (ver utils/productImages)
+export const DEMO_PRODUCTS = DEMO_PRODUCTS_RAW.map((p) => ({
+  ...p,
+  image_path: getProductImage(p) || p.image_path || '',
+}));
 
 export const DEMO_CUSTOMERS = [
   { id: 1, full_name: 'Carlos Mendoza Rivera', phone: '0998112233', email: 'carlos.mendoza@email.ec', document_id: '', address: 'Urb. Los Ceibos Mz 4', notes: 'Cliente frecuente de MTB los fines de semana', loyalty_points: 45, bikes_count: 2, sales_count: 3, total_spent: 185.00 },

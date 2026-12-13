@@ -13,7 +13,6 @@ import {
   ArrowDownRight,
   ArrowDownCircle,
   ArrowUpCircle,
-  Image as ImageIcon,
   Upload,
   User,
   Filter,

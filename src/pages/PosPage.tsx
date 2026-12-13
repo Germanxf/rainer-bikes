@@ -28,7 +28,30 @@ import { useCartStore } from '../stores/useCartStore';
 import { api } from '../services/api';
 import { useToastStore } from '../stores/useToastStore';
 import { formatCurrency, formatDate, formatDateTime } from '../utils/formatters';
+import { roundMoney } from '../utils/money';
 import { getSubcategoriesForCategory } from '../utils/categories';
+import { getProductImage } from '../utils/productImages';
+
+const ProductThumbnail: React.FC<{ src: string | null; alt: string }> = ({ src, alt }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return <ImageIcon size={30} color="var(--text-muted)" style={{ opacity: 0.35 }} aria-hidden="true" />;
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  );
+};
 
 export const PosPage: React.FC = () => {
   const [products, setProducts] = useState<any[]>([]);
@@ -126,6 +149,10 @@ export const PosPage: React.FC = () => {
   const subtotal = getSubtotal();
   const totalDiscount = getTotalDiscount();
   const taxAmount = getTaxAmount();
+  const nonCreditPaid = roundMoney((parseFloat(cashAmount) || 0) + (parseFloat(cardAmount) || 0) + (parseFloat(transferAmount) || 0));
+  const creditLimit = roundMoney(Math.max(0, total - nonCreditPaid));
+  const creditEntered = roundMoney(parseFloat(creditAmount) || 0);
+  const creditExcess = roundMoney(Math.max(0, creditEntered - creditLimit));
 
   const handleOpenCheckout = () => {
     if (items.length === 0) {
@@ -159,6 +186,16 @@ export const PosPage: React.FC = () => {
         return;
       }
 
+      const availableCredit = roundMoney(Math.max(0, total - (cAmount + cdAmount + tAmount)));
+      if (crAmount > availableCredit + 0.009) {
+        showToast(
+          'Crédito Excedido',
+          `El monto a crédito (${formatCurrency(crAmount)}) supera el saldo a financiar (${formatCurrency(availableCredit)}). Ajusta efectivo, tarjeta o transferencia.`,
+          'error'
+        );
+        return;
+      }
+
       const payments: any[] = [];
       if (cAmount > 0) payments.push({ payment_method: 'CASH', amount: cAmount });
       if (cdAmount > 0) payments.push({ payment_method: 'CARD', amount: cdAmount, reference_number: cardRef });
@@ -166,7 +203,7 @@ export const PosPage: React.FC = () => {
       if (crAmount > 0) payments.push({ payment_method: 'CREDIT', amount: crAmount, reference_number: 'FIADO' });
 
       const sumPayments = cAmount + cdAmount + tAmount + crAmount;
-      if (Math.abs(sumPayments - total) > 0.05 && sumPayments < total) {
+      if (sumPayments < total - 0.005) {
         showToast('Pago Incompleto', `Faltan ${formatCurrency(total - sumPayments)} por cubrir`, 'error');
         return;
       }
@@ -311,19 +348,6 @@ export const PosPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [items, total, isCheckoutModalOpen]);
 
-  const getProductImage = (prod: any) => {
-    if (prod.image_path) return prod.image_path;
-    const name = (prod.name || '').toLowerCase();
-    const cat = (prod.category_name || '').toLowerCase();
-    if (name.includes('tubo') || name.includes('cámara') || name.includes('camara') || name.includes('kenda')) return './assets/products/prod_tubo.jpg';
-    if (name.includes('pastilla') || name.includes('freno') || name.includes('disco')) return './assets/products/prod_pastillas.jpg';
-    if (name.includes('lubricante') || name.includes('aceite') || name.includes('lube') || cat.includes('quimico') || cat.includes('lubricante')) return './assets/products/prod_lubricante.jpg';
-    if (name.includes('cadena') || name.includes('deore') || name.includes('shimano')) return './assets/products/prod_cadena.jpg';
-    if (name.includes('parche') || name.includes('solucion') || name.includes('pega')) return './assets/products/prod_parches.jpg';
-    if (prod.is_service || cat.includes('servicio') || cat.includes('taller') || name.includes('mantenimiento') || name.includes('centrado') || name.includes('purga')) return './assets/products/prod_mecanica.jpg';
-    return null;
-  };
-
   return (
     <div className="pos-layout">
       {/* SECCIÓN IZQUIERDA: Catálogo de Productos y Filtros */}
@@ -433,11 +457,7 @@ export const PosPage: React.FC = () => {
                 <div>
                   {/* Thumbnail de Producto */}
                   <div className="pos-product-thumb">
-                    {itemImage ? (
-                      <img src={itemImage} alt={prod.name} />
-                    ) : (
-                      <ImageIcon size={30} color="var(--text-muted)" style={{ opacity: 0.35 }} />
-                    )}
+                    <ProductThumbnail src={itemImage} alt={prod.name} />
                     {prod.is_service ? (
                       <span className="badge badge-purple pos-badge-service">Servicio</span>
                     ) : (
@@ -658,7 +678,7 @@ export const PosPage: React.FC = () => {
                   />
                 </div>
 
-                <div className="pay-field">
+                <div className={`pay-field${creditExcess > 0 ? ' is-invalid' : ''}`}>
                   <label className="pay-label is-credit">
                     <BookOpen size={14} /> Crédito (fiado)
                   </label>
@@ -668,7 +688,17 @@ export const PosPage: React.FC = () => {
                     onChange={(e) => setCreditAmount(e.target.value.replace(/[^0-9.]/g, ''))}
                     className="input-field"
                     placeholder="0.00"
+                    inputMode="decimal"
+                    aria-invalid={creditExcess > 0 || undefined}
+                    aria-describedby={creditExcess > 0 ? 'credit-limit-error' : undefined}
                   />
+                  {creditExcess > 0 ? (
+                    <span id="credit-limit-error" className="pay-error" role="alert">
+                      Máximo a financiar: {formatCurrency(creditLimit)}. Excede {formatCurrency(creditExcess)}.
+                    </span>
+                  ) : creditEntered > 0 ? (
+                    <span className="pay-hint">Saldo a financiar disponible: {formatCurrency(creditLimit)}</span>
+                  ) : null}
                 </div>
               </div>
 

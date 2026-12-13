@@ -2011,6 +2011,23 @@ h1, h2, h3, h4, .font-heading {
 .pay-label.is-transfer { color: var(--tone-yellow); }
 .pay-label.is-credit { color: var(--tone-red); }
 
+.pay-field.is-invalid .input-field {
+  border-color: var(--tone-red);
+  box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.12);
+}
+
+.pay-error {
+  color: var(--tone-red);
+  font-size: 0.7rem;
+  line-height: 1.35;
+}
+
+.pay-hint {
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  line-height: 1.35;
+}
+
 .checkout-total {
   padding: 1rem;
   text-align: center;

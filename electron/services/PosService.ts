@@ -193,8 +193,8 @@ export class PosService {
         }
       }
 
-      // Validación estricta: el total pagado debe ser mayor o igual al total a pagar
-      if (totalPaid < finalTotal && Math.abs(totalPaid - finalTotal) > 0.009) {
+      // Validación estricta: el total pagado debe cubrir el total a pagar (tolerancia máxima de medio centavo)
+      if (totalPaid < finalTotal - 0.005) {
         throw new Error(
           `Pago incompleto. El total a pagar es $${finalTotal.toFixed(2)}, pero solo se registró $${totalPaid.toFixed(2)}.`
         );
@@ -204,6 +204,19 @@ export class PosService {
       if (hasCreditPayment && !payload.customer_id) {
         throw new Error('Para ventas a Crédito (Fiado) es obligatorio seleccionar un cliente registrado.');
       }
+
+      // Integridad de la cuenta por cobrar: el crédito no puede exceder el saldo realmente financiado
+      const nonCreditPaid = roundMoney(totalPaid - creditAmount);
+      const creditLimit = roundMoney(Math.max(0, finalTotal - nonCreditPaid));
+
+      if (creditAmount > creditLimit + 0.009) {
+        throw new Error(
+          `El monto a Crédito ($${creditAmount.toFixed(2)}) excede el saldo a financiar ($${creditLimit.toFixed(2)}). ` +
+          `Verifique los montos de efectivo, tarjeta y transferencia.`
+        );
+      }
+
+      const creditApplied = roundMoney(Math.min(creditAmount, creditLimit));
 
       // Calcular vuelto entregado en efectivo
       const changeAmount = totalPaid > finalTotal ? roundMoney(totalPaid - finalTotal) : 0;
@@ -312,11 +325,11 @@ export class PosService {
       }
 
       // 10. Si hubo pago a Crédito (Fiado), registrar en customer_debts
-      if (hasCreditPayment && payload.customer_id) {
+      if (hasCreditPayment && payload.customer_id && creditApplied > 0) {
         db.prepare(`
           INSERT INTO customer_debts (customer_id, sale_id, total_amount, balance, status)
           VALUES (?, ?, ?, ?, 'PENDING')
-        `).run(payload.customer_id, saleId, creditAmount, creditAmount);
+        `).run(payload.customer_id, saleId, creditApplied, creditApplied);
       }
 
       // 11. Si viene de una Orden de Trabajo, marcarla como ENTREGADA

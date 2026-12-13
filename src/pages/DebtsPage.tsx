@@ -19,7 +19,7 @@ import { formatCurrency, formatDate, formatDateTime } from '../utils/formatters'
 
 export const DebtsPage: React.FC = () => {
   const [debts, setDebts] = useState<any[]>([]);
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'PARTIALLY_PAID' | 'PAID'>('PENDING');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'PARTIAL' | 'PAID'>('PENDING');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDebt, setSelectedDebt] = useState<any | null>(null);
   
@@ -34,7 +34,8 @@ export const DebtsPage: React.FC = () => {
 
   const loadDebts = async () => {
     try {
-      const data = await api.debts.getAll(undefined, statusFilter);
+      // Se carga la cartera completa (sin canceladas) para que el total por cobrar sea global
+      const data = await api.debts.getAll(undefined, 'ALL');
       setDebts(data || []);
     } catch (e) {
       console.error('Error cargando deudas:', e);
@@ -43,15 +44,17 @@ export const DebtsPage: React.FC = () => {
 
   useEffect(() => {
     loadDebts();
-  }, [statusFilter]);
+  }, []);
 
-  const filteredDebts = debts.filter((d) => {
-    const q = searchQuery.toLowerCase();
-    const cust = (d.customer_name || '').toLowerCase();
-    const doc = (d.customer_doc || '').toLowerCase();
-    const sale = (d.sale_receipt_number || '').toLowerCase();
-    return cust.includes(q) || doc.includes(q) || sale.includes(q);
-  });
+  const filteredDebts = debts
+    .filter((d) => statusFilter === 'ALL' || d.status === statusFilter)
+    .filter((d) => {
+      const q = searchQuery.toLowerCase();
+      const cust = (d.customer_name || '').toLowerCase();
+      const doc = (d.customer_doc || '').toLowerCase();
+      const sale = (d.sale_receipt_number || '').toLowerCase();
+      return cust.includes(q) || doc.includes(q) || sale.includes(q);
+    });
 
   const totalOutstanding = debts
     .filter((d) => d.status !== 'PAID' && d.status !== 'CANCELLED')
@@ -59,7 +62,7 @@ export const DebtsPage: React.FC = () => {
 
   const handleOpenPayModal = (debt: any) => {
     setSelectedDebt(debt);
-    setPayAmount(debt.remaining_balance.toString());
+    setPayAmount(String(debt.remaining_balance ?? 0));
     setPayMethod('CASH');
     setPayRef('');
     setPayNotes('');
@@ -145,7 +148,7 @@ export const DebtsPage: React.FC = () => {
         <div className="debt-status-tabs pos-chips" style={{ display: 'flex', gap: '0.4rem' }}>
           {[
             { id: 'PENDING', label: 'Pendientes' },
-            { id: 'PARTIALLY_PAID', label: 'Con abonos' },
+            { id: 'PARTIAL', label: 'Con abonos' },
             { id: 'PAID', label: 'Saldadas' },
             { id: 'ALL', label: 'Todas' },
           ].map((tab) => (
@@ -179,7 +182,7 @@ export const DebtsPage: React.FC = () => {
                       {debt.sale_receipt_number || 'Crédito Directo'}
                     </span>
                     <span className={`badge ${isFullyPaid ? 'badge-green' : 'badge-yellow'}`}>
-                      {isFullyPaid ? 'Saldada' : debt.status === 'PARTIALLY_PAID' ? 'Abonos Parciales' : 'Pendiente Total'}
+                      {isFullyPaid ? 'Saldada' : debt.status === 'PARTIAL' ? 'Abonos Parciales' : 'Pendiente Total'}
                     </span>
                   </div>
 
