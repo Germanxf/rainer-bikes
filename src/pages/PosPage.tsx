@@ -83,7 +83,7 @@ export const PosPage: React.FC = () => {
   const [cashAmount, setCashAmount] = useState<string>('');
   const [cardAmount, setCardAmount] = useState<string>('0');
   const [transferAmount, setTransferAmount] = useState<string>('0');
-  const [creditAmount, setCreditAmount] = useState<string>('0');
+  const [creditAmount, setCreditAmount] = useState<string>('');
   const [cardRef, setCardRef] = useState('');
   const [transferRef, setTransferRef] = useState('');
   const [cashTendered, setCashTendered] = useState<string>('');
@@ -163,9 +163,24 @@ export const PosPage: React.FC = () => {
     setCashAmount(totStr);
     setCardAmount('0');
     setTransferAmount('0');
-    setCreditAmount('0');
+    setCreditAmount('');
     setCashTendered(totStr);
     setIsCheckoutModalOpen(true);
+  };
+
+  /**
+   * Al escribir el monto fiado el efectivo se reajusta al saldo restante,
+   * de modo que el reparto siempre sume el total sin exigir cálculos manuales.
+   */
+  const applyCreditSplit = (rawCredit: string) => {
+    const cleaned = rawCredit.replace(/[^0-9.]/g, '');
+    setCreditAmount(cleaned);
+
+    const credit = roundMoney(parseFloat(cleaned) || 0);
+    const others = roundMoney((parseFloat(cardAmount) || 0) + (parseFloat(transferAmount) || 0));
+    const cashForSale = roundMoney(Math.max(0, total - others - credit));
+    setCashAmount(cashForSale > 0 ? cashForSale.toFixed(2) : '');
+    setCashTendered(cashForSale > 0 ? cashForSale.toFixed(2) : '');
   };
 
   const calculateChange = () => {
@@ -685,7 +700,7 @@ export const PosPage: React.FC = () => {
                   <input
                     type="text"
                     value={creditAmount}
-                    onChange={(e) => setCreditAmount(e.target.value.replace(/[^0-9.]/g, ''))}
+                    onChange={(e) => applyCreditSplit(e.target.value)}
                     className="input-field"
                     placeholder="0.00"
                     inputMode="decimal"
@@ -696,9 +711,17 @@ export const PosPage: React.FC = () => {
                     <span id="credit-limit-error" className="pay-error" role="alert">
                       Máximo a financiar: {formatCurrency(creditLimit)}. Excede {formatCurrency(creditExcess)}.
                     </span>
-                  ) : creditEntered > 0 ? (
-                    <span className="pay-hint">Saldo a financiar disponible: {formatCurrency(creditLimit)}</span>
-                  ) : null}
+                  ) : creditEntered > 0 && !customerId ? (
+                    <span className="pay-error" role="alert">
+                      Selecciona un cliente registrado para dejar saldo fiado.
+                    </span>
+                  ) : (
+                    <span className="pay-hint">
+                      {creditEntered > 0
+                        ? `Saldo a financiar disponible: ${formatCurrency(creditLimit)}`
+                        : 'El efectivo se ajusta solo al monto fiado.'}
+                    </span>
+                  )}
                 </div>
               </div>
 
